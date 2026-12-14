@@ -1,19 +1,9 @@
-# Hugging Face & Deep Learning
-transformers
-torch
-sentencepiece
-
-# Google APIs
+fastapi
+uvicorn
+python-dotenv
+pymongo
+dnspython
+google-genai
 google-auth-oauthlib
 google-auth-httplib2
 google-api-python-client
-
-# Utilities
-python-dotenv
-
-fastapi
-uvicorn
-huggingface_hub
-
-pymongo
-dnspython
