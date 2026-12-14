@@ -2,7 +2,7 @@
 
 AutoCalendar AI connects a Google account, checks recent Gmail messages, extracts event details with Google Gemini, and creates matching events in Google Calendar. It includes a FastAPI OAuth/dashboard app and a separate polling worker.
 
-> **Current behavior:** The worker currently checks up to the seven most recent Gmail messages for each connected account. It does not request only unread messages. Review the limitations below before relying on it for important deadlines.
+> **Current behavior:** The worker checks up to the seven most recent Gmail messages for each connected account; it does not request only unread messages. See [Future improvements](#future-improvements) for planned reliability enhancements.
 
 ## Demo
 
@@ -94,8 +94,8 @@ Gmail API -> polling worker -> Gemini extraction -> Google Calendar API
 ### Install
 
 ```powershell
-git clone https://github.com/omkhot/AutoCalendar-AI.git
-cd AutoCalendar-AI
+git clone https://github.com/shwetavhannure/autocalender-ai.git
+cd autocalender-ai
 python -m venv venv
 .\venv\Scripts\Activate.ps1
 pip install -r requirements.txt
@@ -141,15 +141,18 @@ python -m src.worker
 
 The worker must be running separately from the web app for automatic processing to continue. Stop it with `Ctrl+C`.
 
-## Current limitations and setup notes
+## Future improvements
 
-- Gmail retrieval currently requests the seven most recent messages without an `UNREAD` query. Despite the function name, it can inspect already-read messages; MongoDB tracking prevents repeats only after a message is marked processed.
-- Only those seven messages are considered per polling cycle. Older unprocessed messages may not be reached if the mailbox is busy.
-- Filtering is limited to a small list of subject keywords. There is no separate Gemini spam/event classification step.
-- The parser asks Gemini for an ISO timestamp, but does not validate the extracted timestamp before calendar creation. If date parsing fails, the utility falls back to a configured date instead of rejecting the event.
-- OAuth tokens are stored in MongoDB by this code. Do not describe them as encrypted at rest unless encryption is configured separately in your deployment.
-- The dashboard's worker status and displayed model label are currently static UI text; they are not live health checks or dynamically read model configuration.
-- The requirements file now lists the Google Gen AI SDK used by the parser and omits the unused Hugging Face/PyTorch packages from the previous dependency list.
+- **Retrieve unread mail reliably:** Add an explicit Gmail `UNREAD` query and pagination so messages beyond the seven-message batch are eventually processed.
+- **Improve event filtering:** Expand beyond the current subject keyword list with event-versus-non-event classification, while keeping a review path for uncertain results.
+- **Validate extracted dates:** Parse and validate Gemini's timestamp before creating an event. Reject invalid or ambiguous dates for review instead of silently using the configured fallback date.
+- **Protect stored credentials:** Add application-level encryption for OAuth tokens, and review token access and rotation for the deployment environment.
+- **Show live system health:** Replace the dashboard's static worker status and model label with values reported by the running worker and application configuration.
+- **Add operational visibility:** Record processing outcomes and errors, and expose useful health information so missed messages and failed calendar writes are easier to diagnose.
+- **Make event creation safer:** Store the created Calendar event ID alongside the processed email record, and use it to recover cleanly if the worker stops between calendar creation and database tracking.
+- **Add automated coverage:** Test date parsing, message filtering, duplicate handling, and Calendar API failures using mocked external services.
+
+The requirements file includes the Google Gen AI SDK used by the parser. The worker and dashboard are separate processes; run both for the full application flow.
 
 ## License
 
