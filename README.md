@@ -6,11 +6,12 @@ AutoCalendar AI scans unread emails, extracts event and deadline details with Go
 
 ## Key Features
 
-- **Gemini Event Extraction:** Uses current date and time context to extract event titles, dates, and venues, including relative dates such as “this Friday.”
-- **Unread Email Worker:** Polls the seven newest unread messages per connected account. MongoDB tracks processing, and deterministic Calendar event IDs help prevent duplicates.
-- **Contextual Event Titles:** Uses the email subject and body to create descriptive event titles.
-- **Multi-User OAuth:** Connects multiple Google accounts and encrypts stored OAuth tokens in MongoDB.
-- **Event Filtering:** Skips selected subject keywords, invalid timestamps, and events whose dates have passed.
+- **Gemini Event Extraction:** Uses dynamic date and time context with a few-shot prompt to convert relative dates such as “this Friday” or “the 17th of this month” into ISO-8601 timestamps, along with event titles and venues.
+- **Idempotent Background Worker:** A Python polling loop checks the seven newest unread messages per connected account. MongoDB tracks message state, and deterministic Calendar event IDs help avoid duplicate events when processing retries.
+- **Contextual Event Titling:** Uses the email subject and body to create descriptive titles, such as “CS-302 Midterm Exam” instead of a generic “Exam.”
+- **Multi-User Google OAuth:** Connects multiple Google accounts and encrypts OAuth token records before storing them in MongoDB.
+- **Junk and Non-Event Filtering:** Skips selected subject keywords such as `newsletter`, `receipt`, and `invoice`; Gemini can return `Unknown` when an email has no actionable event. Invalid dates and past events are also skipped.
+- **Calendar Event Creation:** Creates one-hour events with the extracted venue and popup reminders 30 minutes and 24 hours before.
 
 ---
 
