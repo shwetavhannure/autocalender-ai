@@ -59,10 +59,13 @@ class ParserEngine:
             return self._parse_model_output(output_text)
             
         except Exception as e:
-            print(f"LLM Token Inference Pipeline Aborted: {e}")
+            error_code = getattr(e, "code", None) or getattr(e, "status_code", None)
+            detail = str(e).splitlines()[0][:240]
+            label = f"HTTP {error_code}" if error_code else "request error"
+            print(f"Gemini request failed ({label}): {detail}")
             # Let the worker record a retryable failure instead of treating an API
             # outage as an email with no event and permanently marking it read.
-            raise RuntimeError("Gemini event extraction failed") from e
+            raise RuntimeError(f"Gemini event extraction failed ({label})") from e
 
     def _parse_model_output(self, raw_output: str) -> dict:
         parsed_data = {}

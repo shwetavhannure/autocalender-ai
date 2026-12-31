@@ -16,16 +16,9 @@ from src.utils import normalize_iso_datetime
 SPAM_KEYWORDS = ("newsletter", "receipt", "invoice", "unsubscribed", "password reset")
 
 
-def _mark_read(gmail: GmailEngine, message_id: str):
-    try:
-        gmail.mark_as_read(message_id)
-    except Exception as exc:
-        # The MongoDB terminal state still prevents duplicate calendar creation.
-        print(f"Could not mark Gmail message {message_id} as read: {exc}")
-
-
 def run_worker_loop():
-    print("AutoCalendar background worker started")
+    print("🔄 BACKGROUND WORKER PROCESS DEPLOYED - AUTOMATED MONITORING ACTIVE")
+    print("---------------------------------------------------------------------")
     db = DatabaseManager()
     parser = ParserEngine()
 
@@ -43,7 +36,7 @@ def run_worker_loop():
                 last_error=None,
             )
             active_users = db.get_all_active_users()
-            print(f"Polling {len(active_users)} connected account(s)")
+            print(f"\n[Polling Sync] Scanning mailboxes for {len(active_users)} active profile(s)...")
 
             for user in active_users:
                 user_email = user["email"]
@@ -52,13 +45,14 @@ def run_worker_loop():
                 calendar = CalendarEngine(credentials)
 
                 try:
-                    emails = gmail.fetch_unread_messages(max_messages=100)
+                    emails = gmail.fetch_unread_messages(max_messages=settings.MAX_EMAILS_PER_POLL)
                 except Exception as exc:
                     failed_count += 1
                     cycle_error = str(exc)[:1000]
                     print(f"Gmail fetch failed for {user_email}: {exc}")
                     continue
 
+                handled_message_ids = []
                 for email_data in emails:
                     email_id = email_data["id"]
                     if not db.claim_email(user_email, email_id):
@@ -67,17 +61,18 @@ def run_worker_loop():
                             existing.get("status") in {"processed", "skipped"}
                             or existing.get("processed_at") is not None
                         ):
-                            _mark_read(gmail, email_id)
+                            handled_message_ids.append(email_id)
                         continue
 
                     subject = email_data.get("subject", "")
+                    print(f"### Processing email message '{subject}' for user context: {user_email}")
                     try:
                         if any(keyword in subject.lower() for keyword in SPAM_KEYWORDS):
                             db.finish_email(
                                 user_email, email_id, "skipped", reason="subject_keyword_filter", subject=subject
                             )
                             skipped_count += 1
-                            _mark_read(gmail, email_id)
+                            handled_message_ids.append(email_id)
                             continue
 
                         parsed = parser.extract_event_details(
@@ -91,7 +86,7 @@ def run_worker_loop():
                                 user_email, email_id, "skipped", reason="no_actionable_event", subject=subject
                             )
                             skipped_count += 1
-                            _mark_read(gmail, email_id)
+                            handled_message_ids.append(email_id)
                             continue
 
                         # Reject malformed dates instead of silently substituting a different day.
@@ -122,7 +117,7 @@ def run_worker_loop():
                             )
                             skipped_count += 1
                             print(f"Skipped past event '{parsed['event']}' from '{subject}'")
-                            _mark_read(gmail, email_id)
+                            handled_message_ids.append(email_id)
                             continue
 
                         event_id = calendar.inject_event(
@@ -152,8 +147,8 @@ def run_worker_loop():
                             subject=subject,
                         )
                         processed_count += 1
-                        _mark_read(gmail, email_id)
-                        print(f"Created calendar event for '{subject}' ({event_id})")
+                        handled_message_ids.append(email_id)
+                        print(f"### Calendar Synchronization Successful. Event Track Record ID: {event_id}")
                     except Exception as exc:
                         db.finish_email(
                             user_email,
@@ -166,6 +161,14 @@ def run_worker_loop():
                         failed_count += 1
                         cycle_error = str(exc)[:1000]
                         print(f"Processing failed for '{subject}' ({user_email}): {exc}")
+
+                if handled_message_ids:
+                    try:
+                        gmail.mark_as_read_many(handled_message_ids)
+                    except Exception as exc:
+                        # MongoDB terminal states prevent duplicate event creation;
+                        # a later poll can retry this one batched Gmail update.
+                        print(f"Could not mark {len(handled_message_ids)} handled email(s) as read: {exc}")
 
                 db.update_worker_status(
                     status="running",
@@ -203,8 +206,9 @@ def run_worker_loop():
         elapsed = int(time.time() - cycle_started)
         sleep_for = max(0, settings.POLLING_INTERVAL_SECONDS - elapsed)
         print(
-            f"Cycle finished: {processed_count} created, {skipped_count} skipped, "
-            f"{failed_count} failed. Sleeping {sleep_for}s."
+            f"\n ----- Polling cycle complete. Created: {processed_count}; "
+            f"skipped: {skipped_count}; failed: {failed_count}. "
+            f"Sleeping for {sleep_for} seconds..."
         )
         time.sleep(sleep_for)
 

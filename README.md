@@ -7,7 +7,7 @@ AutoCalendar AI connects Google accounts, scans unread Gmail messages, extracts 
 ## Key Features
 
 - **Gemini event extraction:** Sends an email subject and up to 2,000 characters of body text to Google Gemini with the current date and time, then extracts an event title, ISO-8601 start time, and venue.
-- **Unread-mail polling:** Checks up to 100 unread messages per connected account during each polling cycle and follows Gmail pagination up to that limit.
+- **Unread-mail polling:** Checks up to 5 unread messages per connected account during each polling cycle by default. Set `MAX_EMAILS_PER_POLL` to adjust the batch size.
 - **Deadline handling:** Skips messages without actionable event details, invalid timestamps, or event dates that have already passed. Deadlines without a stated time default to 11:59 PM; other events default to 9:00 AM.
 - **Duplicate protection and retries:** MongoDB tracks processing status. A deterministic Google Calendar event ID helps a retry recover an event created before a database write failed.
 - **Multi-user Google OAuth:** Users connect accounts through Google OAuth. OAuth token records are encrypted before they are stored in MongoDB.
@@ -35,9 +35,9 @@ AutoCalendar AI connects Google accounts, scans unread Gmail messages, extracts 
 
 ### 4. Calendar Events
 
-| Placement drive registration | Capstone project review |
+| Student design showcase | Scholarship interview preparation |
 |:---:|:---:|
-| ![Placement drive registration event](docs/images/calendar-result-1.png) | ![Capstone project review event](docs/images/calendar-result-2.png) |
+| ![Student design showcase event](docs/images/calendar-result-1.png) | ![Scholarship interview preparation event](docs/images/calendar-result-2.png) |
 
 ---
 
@@ -53,7 +53,7 @@ AutoCalendar AI connects Google accounts, scans unread Gmail messages, extracts 
 
 1. A user connects a Google account through the FastAPI app.
 2. The OAuth callback stores encrypted account token information in MongoDB.
-3. The worker polls connected accounts and fetches up to 100 unread Gmail messages per account per cycle.
+3. The worker polls connected accounts and fetches up to `MAX_EMAILS_PER_POLL` unread Gmail messages per account per cycle.
 4. Previously handled messages and matching subject keywords are filtered using MongoDB state and the subject filter.
 5. Gemini extracts the event title, start time, and venue. The worker validates the timestamp and skips events that are already past.
 6. The worker creates a one-hour event in the user's primary Google Calendar and records the outcome and event ID in MongoDB.
@@ -131,6 +131,7 @@ LLM_MODEL_NAME=gemini-3.8-flash
 MONGO_URI=mongodb://localhost:27017/
 TOKEN_ENCRYPTION_KEY=your_fernet_key
 POLLING_INTERVAL_SECONDS=300
+MAX_EMAILS_PER_POLL=5
 WORKER_HEARTBEAT_TIMEOUT_SECONDS=600
 TIMEZONE=Asia/Kolkata
 HOST=127.0.0.1

@@ -61,9 +61,13 @@ class GmailEngine:
             })
         return email_list
 
-    def mark_as_read(self, message_id: str):
-        self.service.users().messages().modify(
-            userId="me", id=message_id, body={"removeLabelIds": ["UNREAD"]}
+    def mark_as_read_many(self, message_ids: list[str]):
+        """Mark a group of handled messages as read with one Gmail API request."""
+        if not message_ids:
+            return
+        self.service.users().messages().batchModify(
+            userId="me",
+            body={"ids": message_ids, "removeLabelIds": ["UNREAD"]},
         ).execute()
 
     def _get_header_value(self, headers: list, name: str) -> str:

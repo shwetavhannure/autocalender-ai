@@ -24,6 +24,7 @@ class DatabaseManager:
             self.client.admin.command("ping")
         except ConnectionFailure as exc:
             raise ConnectionFailure(f"MongoDB connection failed: {exc}") from exc
+        print("MongoDB connection established.")
 
         try:
             self.cipher = Fernet(settings.TOKEN_ENCRYPTION_KEY.encode("ascii"))
