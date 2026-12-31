@@ -1,5 +1,6 @@
 import re
 import datetime
+from zoneinfo import ZoneInfo
 from config.settings import settings
 
 def clean_model_output(text: str) -> str:
@@ -17,47 +18,43 @@ def clean_model_output(text: str) -> str:
     return text.strip()
 
 def normalize_iso_datetime(iso_start_str: str) -> datetime.datetime:
-    """Parses structural date tokens cleanly without local hardware clock dependencies."""
+    """Parse an ISO timestamp and reject invalid dates instead of inventing one."""
+    if not isinstance(iso_start_str, str) or not iso_start_str.strip():
+        raise ValueError("The extracted event date is empty.")
+    value = iso_start_str.strip()
+    if not re.fullmatch(
+        r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?",
+        value,
+    ):
+        raise ValueError("The extracted event date must be a complete ISO-8601 timestamp.")
     try:
-        # Standard parsing attempt targeting well-formed ISO timestamps
-        return datetime.datetime.fromisoformat(iso_start_str)
-    except (ValueError, TypeError):
-        # Fallback system driven exclusively by business rules configured in settings
-        now = datetime.datetime.now()
-        fallback_date = now + datetime.timedelta(days=settings.DEFAULT_FALLBACK_DAYS_AHEAD)
-        
-        return datetime.datetime(
-            year=fallback_date.year,
-            month=fallback_date.month,
-            day=fallback_date.day,
-            hour=settings.DEFAULT_FALLBACK_HOUR,
-            minute=settings.DEFAULT_FALLBACK_MINUTE,
-            second=settings.DEFAULT_FALLBACK_SECOND
-        )
+        parsed = datetime.datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError as exc:
+        raise ValueError(f"The extracted event date is not valid ISO-8601: {iso_start_str!r}") from exc
+    timezone = ZoneInfo(settings.TIMEZONE)
+    if parsed.tzinfo is None:
+        return parsed.replace(tzinfo=timezone)
+    return parsed.astimezone(timezone)
 
 def build_system_instruction() -> str:
     """Generates dynamic system instructions with current datetime context and few-shot examples."""
-    current_time_context = datetime.datetime.now().strftime("%A, %B %d, %Y %I:%M %p")
+    now = datetime.datetime.now(ZoneInfo(settings.TIMEZONE))
+    current_time_context = now.strftime("%A, %B %d, %Y %I:%M %p")
+    sample_date = (now + datetime.timedelta(days=10)).strftime("%Y-%m-%d")
 
     return (
         "You are a precise administrative assistant AI.\n"
         f"CURRENT TIME CONTEXT: {current_time_context}\n\n"
         "TASK: Extract event/deadline details from the email. Convert relative date expressions like '17th of this month', 'tomorrow', or 'this Friday' into strict ISO-8601 timestamps (YYYY-MM-DDTHH:MM:SS).\n\n"
-        "EXAMPLE 1:\n"
-        "Subject: Assignment Deadline\n"
-        "Email Body: Please turn in your work by 23rd August at 11:59 PM.\n"
+        "EXAMPLE (format only; calculate dates from CURRENT TIME CONTEXT):\n"
+        "Subject: Assignment deadline\n"
+        "Email Body: Please submit the assignment in 10 days at 11:59 PM.\n"
         "EVENT: Assignment Deadline\n"
-        "ISO_START: 2026-08-23T23:59:00\n"
-        "VENUE: Unknown\n\n"
-        "EXAMPLE 2:\n"
-        "Subject: Urgent Meeting: Semester Intern Report Submission\n"
-        "Email Body: Submit your work by the 17th of this month.\n"
-        "EVENT: Semester Intern Report Submission\n"
-        "ISO_START: 2026-08-17T09:00:00\n"
+        f"ISO_START: {sample_date}T23:59:00\n"
         "VENUE: Unknown\n\n"
         "RULES:\n"
         "1. Output ONLY the 3 lines below with no intro text, markdown code blocks, or chat filler.\n"
-        "2. If no explicit time is mentioned for a deadline, default time to 09:00:00.\n"
+        "2. If an assignment/deadline has no explicit time, default to 23:59:00 on that date. For a meeting or other event with no time, default to 09:00:00.\n"
         "3. If the email contains no actionable date/event, set all values to 'Unknown'.\n\n"
         "REQUIRED OUTPUT FORMAT:\n"
         "EVENT: <Title>\n"

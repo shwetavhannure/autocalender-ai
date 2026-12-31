@@ -1,8 +1,8 @@
 # AutoCalendar AI
 
-AutoCalendar AI connects a Google account, checks recent Gmail messages, extracts event details with Google Gemini, and creates matching events in Google Calendar. It includes a FastAPI OAuth/dashboard app and a separate polling worker.
+AutoCalendar AI connects a Google account, checks unread Gmail messages, extracts event details with Google Gemini, and creates matching events in Google Calendar. It includes a FastAPI OAuth/dashboard app and a separate polling worker.
 
-> **Current behavior:** The worker checks up to the seven most recent Gmail messages for each connected account; it does not request only unread messages. See [Future improvements](#future-improvements) for planned reliability enhancements.
+The worker fetches up to 100 unread Gmail messages per account per cycle, follows Gmail pagination up to that cap, and marks successfully processed or intentionally skipped messages as read. Events whose extracted start time has already passed are skipped. Failed Calendar writes remain unread and are retried.
 
 ## Demo
 
@@ -26,11 +26,13 @@ AutoCalendar AI connects a Google account, checks recent Gmail messages, extract
 
 ## Features
 
-- **Email event extraction:** Sends the email subject and up to 2,000 characters of body text to the configured Gemini model. The prompt supplies the current date and time and asks for an event title, ISO-formatted start time, and venue.
-- **Google OAuth:** Users authorize Gmail read access and Google Calendar access. The callback stores the returned token information in MongoDB.
+- **Email event extraction:** Sends the email subject and up to 2,000 characters of plain-text or HTML-derived body text to the configured Gemini model. The prompt supplies the current date and time; dates without a time default to 23:59 for deadlines and 09:00 for other events.
+- **Google OAuth:** Users authorize Gmail read/modify access and Google Calendar access. The callback stores encrypted token information in MongoDB.
 - **Calendar event creation:** Creates one-hour events on the user's primary calendar, with the extracted venue and reminders 30 minutes and one day before.
-- **Duplicate tracking:** MongoDB records processed message IDs per user and uses a unique compound index to avoid processing the same message again.
+- **Duplicate and retry protection:** MongoDB atomically claims messages, records processing outcomes, and uses a unique compound index. Calendar event IDs are derived from the user and Gmail message ID, so a retry after a database interruption reuses the same Calendar event.
 - **Basic subject filtering:** Skips subjects containing `newsletter`, `receipt`, `invoice`, `unsubscribed`, or `password reset`.
+- **Credential protection:** OAuth token records are encrypted before they are stored in MongoDB. Existing plaintext token records are migrated when the worker first reads them.
+- **Worker health reporting:** The worker writes heartbeat, model, cycle counts, and errors to MongoDB; the dashboard shows the reported status.
 - **FastAPI pages:** Serves the account connection page, OAuth callback, and dashboard.
 
 ## How it works
@@ -46,10 +48,10 @@ Gmail API -> polling worker -> Gemini extraction -> Google Calendar API
 
 1. A user connects their Google account through the FastAPI app.
 2. The OAuth callback stores the account email and token information in MongoDB.
-3. The worker reads active account records and fetches up to seven recent Gmail messages per account.
-4. Previously processed message IDs and matching spam-like subjects are skipped.
-5. Gemini extracts the event title, start time, and venue. Messages without a usable title or date are skipped.
-6. The worker creates a one-hour event in the primary Google Calendar and records the message ID after successful creation.
+3. The worker reads active account records and fetches up to 100 unread Gmail messages per account, following Gmail page tokens.
+4. Previously processed message IDs and matching spam-like subjects are skipped. Gemini/API failures remain retryable.
+5. Gemini extracts the event title, start time, and venue. Messages without a usable title, with an invalid date, or whose event date has passed are recorded as skipped.
+6. The worker validates the timestamp, creates a one-hour event in the primary Google Calendar with a deterministic event ID, records the outcome, and marks terminal messages as read.
 
 ## Technology
 
@@ -58,7 +60,7 @@ Gmail API -> polling worker -> Gemini extraction -> Google Calendar API
 | Web app | Python, FastAPI, Uvicorn |
 | Email and calendar | Gmail API, Google Calendar API, Google OAuth 2.0 |
 | Event extraction | Google Gemini via the Google Gen AI Python SDK |
-| Persistence | MongoDB with PyMongo |
+| Persistence | MongoDB with PyMongo; OAuth tokens encrypted with Fernet |
 
 ## Project layout
 
@@ -90,6 +92,7 @@ Gmail API -> polling worker -> Gemini extraction -> Google Calendar API
 - A Google Cloud project with the Gmail API and Google Calendar API enabled
 - OAuth client credentials configured for the local callback `http://localhost:8000/callback`
 - A Gemini API key
+- A Fernet encryption key for OAuth tokens
 
 ### Install
 
@@ -111,11 +114,15 @@ Create a `.env` file in the project root:
 GEMINI_API_KEY=your_gemini_api_key
 LLM_MODEL_NAME=gemini-3.8-flash
 MONGO_URI=mongodb://localhost:27017/
+TOKEN_ENCRYPTION_KEY=your_fernet_key
 POLLING_INTERVAL_SECONDS=300
+WORKER_HEARTBEAT_TIMEOUT_SECONDS=600
 TIMEZONE=Asia/Kolkata
 HOST=127.0.0.1
 PORT=8000
 ```
+
+Generate the encryption key once with `python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"` and store it in `.env`. Keep the same key across restarts and back it up securely; changing or losing it makes stored OAuth tokens unreadable. This release requests Gmail `gmail.modify` access so it can mark completed messages as read. Existing users must reconnect through Google OAuth to grant the updated scope.
 
 Place your Google OAuth **Web application** client file at `config/credentials.json`. Ensure its authorized redirect URI matches `http://localhost:8000/callback`. Keep `.env` and `config/credentials.json` private; neither belongs in a public repository.
 
@@ -141,16 +148,12 @@ python -m src.worker
 
 The worker must be running separately from the web app for automatic processing to continue. Stop it with `Ctrl+C`.
 
-## Future improvements
+## Remaining improvements
 
-- **Retrieve unread mail reliably:** Add an explicit Gmail `UNREAD` query and pagination so messages beyond the seven-message batch are eventually processed.
-- **Improve event filtering:** Expand beyond the current subject keyword list with event-versus-non-event classification, while keeping a review path for uncertain results.
-- **Validate extracted dates:** Parse and validate Gemini's timestamp before creating an event. Reject invalid or ambiguous dates for review instead of silently using the configured fallback date.
-- **Protect stored credentials:** Add application-level encryption for OAuth tokens, and review token access and rotation for the deployment environment.
-- **Show live system health:** Replace the dashboard's static worker status and model label with values reported by the running worker and application configuration.
-- **Add operational visibility:** Record processing outcomes and errors, and expose useful health information so missed messages and failed calendar writes are easier to diagnose.
-- **Make event creation safer:** Store the created Calendar event ID alongside the processed email record, and use it to recover cleanly if the worker stops between calendar creation and database tracking.
-- **Add automated coverage:** Test date parsing, message filtering, duplicate handling, and Calendar API failures using mocked external services.
+- **Smarter event filtering:** Current filtering uses subject keywords and Gemini extraction. A dedicated event/non-event classifier and a review queue could reduce false positives and missed events.
+- **OAuth state storage for multiple app instances:** OAuth state and PKCE verifier values currently live in process memory. Move them to a shared short-lived store before running multiple web instances.
+- **Automated coverage:** Add mocked tests for date parsing, Gmail pagination, retry behavior, token migration, and Calendar conflict recovery.
+- **Production deployment hardening:** Use HTTPS, configure a production redirect URI, and manage encryption keys with a secret manager.
 
 The requirements file includes the Google Gen AI SDK used by the parser. The worker and dashboard are separate processes; run both for the full application flow.
 

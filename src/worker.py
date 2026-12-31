@@ -1,85 +1,213 @@
+import json
 import time
+import datetime
+from zoneinfo import ZoneInfo
+
+from google.oauth2.credentials import Credentials
+
 from config.settings import settings
+from src.calendar_engine import CalendarEngine
 from src.database_mgr import DatabaseManager
 from src.gmail_engine import GmailEngine
 from src.parser_engine import ParserEngine
-from src.calendar_engine import CalendarEngine
+from src.utils import normalize_iso_datetime
+
+
+SPAM_KEYWORDS = ("newsletter", "receipt", "invoice", "unsubscribed", "password reset")
+
+
+def _mark_read(gmail: GmailEngine, message_id: str):
+    try:
+        gmail.mark_as_read(message_id)
+    except Exception as exc:
+        # The MongoDB terminal state still prevents duplicate calendar creation.
+        print(f"Could not mark Gmail message {message_id} as read: {exc}")
+
 
 def run_worker_loop():
-    print("🔄 BACKGROUND WORKER PROCESS DEPLOYED - AUTOMATED MONITORING ACTIVE")
-    print('---------------------------------------------------------------------')
+    print("AutoCalendar background worker started")
     db = DatabaseManager()
     parser = ParserEngine()
 
     while True:
+        cycle_started = time.time()
+        processed_count = 0
+        skipped_count = 0
+        failed_count = 0
+        cycle_error = None
         try:
+            db.update_worker_status(
+                status="running",
+                model=settings.LLM_MODEL_NAME,
+                cycle_started_at=cycle_started,
+                last_error=None,
+            )
             active_users = db.get_all_active_users()
-            print(f"\n[Polling Sync] Scanning mailboxes for {len(active_users)} active profile profiles...")
+            print(f"Polling {len(active_users)} connected account(s)")
 
             for user in active_users:
-                user_email = user['email']
-                token_info = user['token_info'] # Handled cleanly as a native Python dict directly from Mongo
+                user_email = user["email"]
+                credentials = Credentials.from_authorized_user_info(user["token_info"])
+                gmail = GmailEngine(credentials)
+                calendar = CalendarEngine(credentials)
 
-                # Initialize state managers for the current user session
-                gmail = GmailEngine(token_info)
-                calendar = CalendarEngine(token_info)
-
-                unread_emails = gmail.fetch_unread_messages()
-                if not unread_emails:
-                    print(f"No new emails found for user: {user_email}")
+                try:
+                    emails = gmail.fetch_unread_messages(max_messages=100)
+                except Exception as exc:
+                    failed_count += 1
+                    cycle_error = str(exc)[:1000]
+                    print(f"Gmail fetch failed for {user_email}: {exc}")
                     continue
 
-                # Process the latest 7 messages (Read + Unread) for this poll cycle
-                unread_emails = unread_emails[:7]
-
-                for email_data in unread_emails:
-                    email_id = email_data['id']
-
-                    # Check unique processing history to ensure structural idempotency
-                    if db.is_email_processed(user_email, email_id):
+                for email_data in emails:
+                    email_id = email_data["id"]
+                    if not db.claim_email(user_email, email_id):
+                        existing = db.get_email_record(user_email, email_id)
+                        if existing and (
+                            existing.get("status") in {"processed", "skipped"}
+                            or existing.get("processed_at") is not None
+                        ):
+                            _mark_read(gmail, email_id)
                         continue
 
-                    # Process junk filtering routines
-                    spam_keywords = ["newsletter", "receipt", "invoice", "unsubscribed", "password reset"]
-                    if any(kw in email_data['subject'].lower() for kw in spam_keywords):
-                        print(f"Spam Filtered: Skipping promotional or security email '{email_data['subject']}'")
-                        db.mark_email_as_processed(user_email, email_id)
-                        continue
+                    subject = email_data.get("subject", "")
+                    try:
+                        if any(keyword in subject.lower() for keyword in SPAM_KEYWORDS):
+                            db.finish_email(
+                                user_email, email_id, "skipped", reason="subject_keyword_filter", subject=subject
+                            )
+                            skipped_count += 1
+                            _mark_read(gmail, email_id)
+                            continue
 
-                    print(f"### Processing email message '{email_data['subject']}' for user context: {user_email}")
-                    
-                    # ⚡ UPDATED: Pass both body and subject so the parser extracts precise event context
-                    parsed_info = parser.extract_event_details(
-                        email_body=email_data['body'],
-                        subject=email_data['subject']
-                    )
+                        parsed = parser.extract_event_details(
+                            email_body=email_data.get("body", ""), subject=subject
+                        )
+                        if (
+                            parsed["event"] == settings.DEFAULT_FALLBACK_STRING
+                            or parsed["iso_start"] == settings.DEFAULT_FALLBACK_STRING
+                        ):
+                            db.finish_email(
+                                user_email, email_id, "skipped", reason="no_actionable_event", subject=subject
+                            )
+                            skipped_count += 1
+                            _mark_read(gmail, email_id)
+                            continue
 
-                    # EXPLICIT LOGGING: Inform the developer why an email is skipped instead of failing silently
-                    if (parsed_info['event'] == settings.DEFAULT_FALLBACK_STRING or 
-                        parsed_info['iso_start'] == settings.DEFAULT_FALLBACK_STRING):
-                        print(f"Skipped scheduling for '{email_data['subject']}'")
-                        db.mark_email_as_processed(user_email, email_id)
-                        continue
+                        # Reject malformed dates instead of silently substituting a different day.
+                        try:
+                            normalized_start = normalize_iso_datetime(parsed["iso_start"])
+                        except (ValueError, KeyError) as exc:
+                            db.finish_email(
+                                user_email,
+                                email_id,
+                                "skipped",
+                                reason="invalid_extracted_date",
+                                error=str(exc)[:1000],
+                                subject=subject,
+                            )
+                            skipped_count += 1
+                            _mark_read(gmail, email_id)
+                            continue
 
-                    # Execute Calendar Event creation link bindings
-                    event_id = calendar.inject_event(
-                        summary=f"{parsed_info['event']}",
-                        iso_start_str=parsed_info['iso_start'],
-                        venue=parsed_info['venue']
-                    )
+                        if normalized_start < datetime.datetime.now(ZoneInfo(settings.TIMEZONE)):
+                            db.finish_email(
+                                user_email,
+                                email_id,
+                                "skipped",
+                                reason="event_date_in_past",
+                                event_title=parsed["event"],
+                                event_start=normalized_start.isoformat(),
+                                subject=subject,
+                            )
+                            skipped_count += 1
+                            print(f"Skipped past event '{parsed['event']}' from '{subject}'")
+                            _mark_read(gmail, email_id)
+                            continue
 
-                    if event_id:
-                        print(f"### Calendar Synchronization Successful. Event Track Record ID: {event_id}")
-                        db.mark_email_as_processed(user_email, email_id)
-                    else:
-                        print(f"Calendar Injection Failed for event: {parsed_info['event']}")
+                        event_id = calendar.inject_event(
+                            summary=parsed["event"],
+                            iso_start_str=normalized_start.isoformat(),
+                            venue=parsed["venue"],
+                            idempotency_key=f"{user_email}:{email_id}",
+                        )
+                        if not event_id:
+                            db.finish_email(
+                                user_email,
+                                email_id,
+                                "failed",
+                                reason="calendar_insert_failed",
+                                subject=subject,
+                            )
+                            failed_count += 1
+                            continue
 
-        except Exception as e:
-            print(f"Background Worker Exception Intercepted: {e}")
+                        db.finish_email(
+                            user_email,
+                            email_id,
+                            "processed",
+                            event_id=event_id,
+                            event_title=parsed["event"],
+                            event_start=parsed["iso_start"],
+                            subject=subject,
+                        )
+                        processed_count += 1
+                        _mark_read(gmail, email_id)
+                        print(f"Created calendar event for '{subject}' ({event_id})")
+                    except Exception as exc:
+                        db.finish_email(
+                            user_email,
+                            email_id,
+                            "failed",
+                            reason="processing_exception",
+                            error=str(exc)[:1000],
+                            subject=subject,
+                        )
+                        failed_count += 1
+                        cycle_error = str(exc)[:1000]
+                        print(f"Processing failed for '{subject}' ({user_email}): {exc}")
 
-        # Sleep before beginning the next polling check (e.g., 600 seconds for 10 minutes)
-        print(f"\n ----- Polling cycle complete. Sleeping for {settings.POLLING_INTERVAL_SECONDS} seconds...")
-        time.sleep(settings.POLLING_INTERVAL_SECONDS)
+                db.update_worker_status(
+                    status="running",
+                    model=settings.LLM_MODEL_NAME,
+                    active_users=len(active_users),
+                    processed_count=processed_count,
+                    skipped_count=skipped_count,
+                    failed_count=failed_count,
+                )
+                # Both Google clients share credentials, so persist refreshed access tokens.
+                db.update_user_token_info(user_email, json.loads(credentials.to_json()))
+
+            db.update_worker_status(
+                status="running",
+                model=settings.LLM_MODEL_NAME,
+                last_cycle_at=time.time(),
+                active_users=len(active_users),
+                processed_count=processed_count,
+                skipped_count=skipped_count,
+                failed_count=failed_count,
+                last_error=cycle_error,
+            )
+        except Exception as exc:
+            print(f"Worker cycle failed: {exc}")
+            try:
+                db.update_worker_status(
+                    status="error",
+                    model=settings.LLM_MODEL_NAME,
+                    last_cycle_at=time.time(),
+                    last_error=str(exc)[:1000],
+                )
+            except Exception as status_exc:
+                print(f"Could not persist worker error status: {status_exc}")
+
+        elapsed = int(time.time() - cycle_started)
+        sleep_for = max(0, settings.POLLING_INTERVAL_SECONDS - elapsed)
+        print(
+            f"Cycle finished: {processed_count} created, {skipped_count} skipped, "
+            f"{failed_count} failed. Sleeping {sleep_for}s."
+        )
+        time.sleep(sleep_for)
+
 
 if __name__ == "__main__":
     run_worker_loop()

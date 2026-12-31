@@ -33,7 +33,7 @@ class ParserEngine:
             f"Subject: {subject}\nEmail Body: {cleaned_text}\n\n"
             "Extract the event details and respond strictly in this plain text format without code blocks:\n"
             "EVENT: <title>\n"
-            "ISO_START: <YYYY-MM-DDTHH:MM:SS or Year>\n"
+            "ISO_START: <YYYY-MM-DDTHH:MM:SS or Unknown>\n"
             "VENUE: <location>"
         )
 
@@ -60,7 +60,9 @@ class ParserEngine:
             
         except Exception as e:
             print(f"LLM Token Inference Pipeline Aborted: {e}")
-            return default_data
+            # Let the worker record a retryable failure instead of treating an API
+            # outage as an email with no event and permanently marking it read.
+            raise RuntimeError("Gemini event extraction failed") from e
 
     def _parse_model_output(self, raw_output: str) -> dict:
         parsed_data = {}

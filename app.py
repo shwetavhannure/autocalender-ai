@@ -1,5 +1,7 @@
 import os
 import json
+import datetime
+from html import escape
 from fastapi import FastAPI, responses
 from fastapi.staticfiles import StaticFiles
 from google_auth_oauthlib.flow import Flow
@@ -131,14 +133,31 @@ def dashboard():
     Serves a custom live dashboard showcasing connected accounts and system metrics.
     """
     try:
-        if hasattr(db, 'collection'):
-            account_count = db.collection.count_documents({})
-        elif hasattr(db, 'db') and 'users' in db.db.list_collection_names():
-            account_count = db.db['users'].count_documents({})
-        else:
-            account_count = 1
+        account_count = db.count_active_users()
+        worker_status = db.get_worker_status() or {}
     except Exception:
-        account_count = 1
+        account_count = 0
+        worker_status = {}
+
+    heartbeat = worker_status.get("heartbeat_at")
+    if heartbeat and heartbeat.tzinfo is None:
+        heartbeat = heartbeat.replace(tzinfo=datetime.timezone.utc)
+    heartbeat_age = (datetime.datetime.now(datetime.timezone.utc) - heartbeat).total_seconds() if heartbeat else None
+    worker_online = heartbeat_age is not None and heartbeat_age <= settings.WORKER_HEARTBEAT_TIMEOUT_SECONDS
+    worker_label = "Worker Online" if worker_online else "Worker Offline"
+    worker_color = "emerald" if worker_online else "rose"
+    pipeline_message = (
+        "Worker heartbeat is current."
+        if worker_online
+        else "No recent worker heartbeat. Start the worker process to resume email processing."
+    )
+    model_label = escape(str(worker_status.get("model") or settings.LLM_MODEL_NAME))
+    last_cycle = worker_status.get("last_cycle_at")
+    last_cycle_label = "No completed cycle yet"
+    if last_cycle:
+        last_cycle_dt = datetime.datetime.fromtimestamp(last_cycle, datetime.timezone.utc)
+        last_cycle_label = "Last cycle: " + last_cycle_dt.strftime("%Y-%m-%d %H:%M UTC")
+    last_error = escape(str(worker_status.get("last_error") or ""))
 
     return responses.HTMLResponse(
         content=f"""
@@ -160,8 +179,8 @@ def dashboard():
                             <p class="text-xs text-slate-400">Live System Dashboard</p>
                         </div>
                     </div>
-                    <span class="px-3 py-1 rounded-full text-xs font-mono bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">
-                        Worker Online
+                    <span class="px-3 py-1 rounded-full text-xs font-mono bg-{worker_color}-500/10 text-{worker_color}-400 border border-{worker_color}-500/20">
+                        {worker_label}
                     </span>
                 </div>
 
@@ -172,18 +191,19 @@ def dashboard():
                     </div>
                     <div class="bg-slate-950/60 p-4 rounded-2xl border border-slate-800">
                         <span class="text-xs text-slate-400 block mb-1">Extraction Model</span>
-                        <span class="text-2xl font-bold text-sky-400">Gemini 3.8</span>
+                        <span class="text-lg font-bold text-sky-400">{model_label}</span>
                     </div>
                 </div>
 
                 <div class="bg-slate-950/60 p-4 rounded-2xl border border-slate-800 mb-6">
                     <div class="flex items-center space-x-2 text-xs text-emerald-400 mb-2">
                         <span class="h-2 w-2 rounded-full bg-emerald-400 animate-pulse"></span>
-                        <span class="font-semibold uppercase tracking-wider">Background Pipeline Active</span>
+                        <span class="font-semibold uppercase tracking-wider">Pipeline status</span>
                     </div>
                     <p class="text-xs text-slate-400 leading-relaxed">
-                        Polling loop actively listening for inbox announcements and scheduling events directly to Google Calendar.
+                        {pipeline_message} {last_cycle_label}
                     </p>
+                    {f'<p class="text-xs text-rose-300 mt-3">Latest worker error: {last_error}</p>' if last_error else ''}
                 </div>
 
                 <a href="/" class="block w-full text-center bg-slate-800 hover:bg-slate-700 text-slate-200 font-medium py-3 px-4 rounded-xl transition duration-200 border border-slate-700 text-sm">
