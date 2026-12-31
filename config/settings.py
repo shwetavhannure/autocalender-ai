@@ -34,7 +34,7 @@ class Settings:
     # Background Scheduling Loops & Regional Clocks
     TIMEZONE: str = os.getenv("TIMEZONE", "Asia/Kolkata")
     POLLING_INTERVAL_SECONDS: int = int(os.getenv("POLLING_INTERVAL_SECONDS", "300"))
-    MAX_EMAILS_PER_POLL: int = int(os.getenv("MAX_EMAILS_PER_POLL", "5"))
+    MAX_EMAILS_PER_POLL: int = int(os.getenv("MAX_EMAILS_PER_POLL", "7"))
     WORKER_HEARTBEAT_TIMEOUT_SECONDS: int = int(
         os.getenv("WORKER_HEARTBEAT_TIMEOUT_SECONDS", str(max(POLLING_INTERVAL_SECONDS * 2, 120)))
     )
