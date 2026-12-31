@@ -41,12 +41,14 @@ AutoCalendar AI scans unread emails, extracts event and deadline details with Go
 
 ## System Architecture & Data Flow
 
-```text
-[ Gmail API ] -> [ Background Worker ] -> [ Gemini API ]
-                         |                       |
-                    [ MongoDB ]          [ Event Details ]
-                         |                       |
-                         +----> [ Google Calendar ]
+```mermaid
+flowchart LR
+    OAuth[FastAPI OAuth] -->|encrypted account tokens| DB[(MongoDB)]
+    Gmail[Gmail API] -->|unread messages| Worker[Background Worker]
+    Worker -->|subject and body| Gemini[Google Gemini]
+    Gemini -->|title, timestamp, venue| Worker
+    Worker -->|validated event| Calendar[Google Calendar API]
+    Worker <-->|processing state and heartbeat| DB
 ```
 
 1. A user connects a Google account through the FastAPI app.
