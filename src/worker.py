@@ -102,7 +102,7 @@ def run_worker_loop():
                                 subject=subject,
                             )
                             skipped_count += 1
-                            _mark_read(gmail, email_id)
+                            handled_message_ids.append(email_id)
                             continue
 
                         if normalized_start < datetime.datetime.now(ZoneInfo(settings.TIMEZONE)):
